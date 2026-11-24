@@ -1,0 +1,42 @@
+<?xml version="1.0"?>
+<!--
+  Shaker del Task 2: modello cinematico (solo visivo), spawnato come entita' 'shaker'.
+  Il suo posizionamento e' fatto a runtime da ctc_task2_gazebo.py tramite /world/<mondo>/set_pose.
+
+  Origine della mesh = centro di presa: corpo da z = -0.05 a +0.062 m (raggio 0.04 m = R_S), tappo fino a +0.0975 m.
+  Niente collisioni e gravita' disattivata: il modello resta fermo tra un set_pose e il successivo
+  (con la gravita' accumulerebbe velocita' e "tremerebbe").
+-->
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="shaker">
+
+  <xacro:arg name="shaker_mass" default="0.5"/>   <!-- = M_SHAKER nello script -->
+  <xacro:property name="m" value="$(arg shaker_mass)" />
+  <xacro:property name="r" value="0.04" />
+  <xacro:property name="h" value="0.1475" />
+
+  <material name="steel"><color rgba="0.59 0.63 0.63 1.0"/></material>
+  <material name="copper"><color rgba="0.59 0.63 0.63 1.0"/></material>
+
+  <link name="shaker_link">
+    <inertial>
+      <!-- baricentro dalle mesh (corpo + tappo), inerzia di un cilindro pieno equivalente -->
+      <origin xyz="0 0 0.015" rpy="0 0 0"/>
+      <mass value="${m}"/>
+      <inertia ixx="${m*(3*r*r + h*h)/12}" ixy="0" ixz="0"
+               iyy="${m*(3*r*r + h*h)/12}" iyz="0" izz="${m*r*r/2}"/>
+    </inertial>
+    <visual>
+      <geometry><mesh filename="package://mixologist_description/meshes/shaker_body.stl"/></geometry>
+      <material name="steel"/>
+    </visual>
+    <visual>
+      <geometry><mesh filename="package://mixologist_description/meshes/shaker_accent.stl"/></geometry>
+      <material name="copper"/>
+    </visual>
+  </link>
+
+  <gazebo reference="shaker_link">
+    <gravity>false</gravity>
+  </gazebo>
+
+</robot>

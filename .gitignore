@@ -1,0 +1,25 @@
+# ROS 2 workspace build artifacts
+build/
+install/
+log/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+*.egg-info/
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+
+# Gazebo / media o log pesanti
+*.bag
+*.db3
+*.mcap
+*.mp4
+*.avi

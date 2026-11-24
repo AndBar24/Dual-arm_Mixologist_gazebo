@@ -1,0 +1,296 @@
+<?xml version="1.0"?>
+<!--
+  Dual-Arm Mixologist  -  modello URDF allineato a task1.py (convenzione DH standard).
+  Mesh STL generate su misura (cartella meshes/), collisioni a primitive coerenti con i parametri dinamici:
+  link 1,3,5,7 = cilindri di lunghezza d_i, link 2,4,6 = moduli sferici (lunghezza nulla).
+
+  Aggiornato per il Task 3 (versamento con il braccio destro, ctc_task3_gazebo.py):
+    - argomento base_height : quota della terna b (centro del bancone) nel mondo Gazebo (Z_B nello script)
+    - argomenti payload_r / payload_l : massa concentrata al TCP del braccio destro / sinistro
+      (script: M_SHAKER = 0.5 kg a destra, M_PAYLOAD_L = 0 a sinistra; sostituiscono il vecchio 'payload' unico)
+    - basi dei bracci in (0, +-0.55, +0.05) nella terna b (script: Y_OFFSET, Z_OFFSET), montate sul bancone
+      tramite un colonnino (il piano del bancone resta a z = -0.05, dove poggiano shaker e piedistallo del bicchiere)
+  Lo shaker (shaker.urdf.xacro) e il bicchiere (glass.urdf.xacro) sono modelli separati, spawnati dal launch.
+-->
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="dual_arm_mixologist">
+
+  <!-- ===== Argomenti ===== -->
+  <xacro:arg name="base_height" default="0.90"/>   <!-- = Z_B nello script -->
+  <xacro:arg name="payload_r" default="0.0"/>      <!-- = M_SHAKER nello script (0.5): shaker tenuto dal braccio destro -->
+  <xacro:arg name="payload_l" default="0.0"/>      <!-- = M_PAYLOAD_L nello script (0.0): braccio sinistro a riposo -->
+  <xacro:property name="base_height" value="$(arg base_height)" />
+  <xacro:property name="payload_r" value="$(arg payload_r)" />
+  <xacro:property name="payload_l" value="$(arg payload_l)" />
+
+  <!-- ===== Geometria (identica a task1.py) ===== -->
+  <xacro:property name="d1" value="0.10" />
+  <xacro:property name="d3" value="0.35" />
+  <xacro:property name="d5" value="0.35" />
+  <xacro:property name="d7" value="0.15" />
+  <xacro:property name="y_offset" value="0.55" />   <!-- = Y_OFFSET nello script -->
+  <!-- Piano del bancone nella terna b: coincide con la base dello shaker (origine mesh = centro di presa, base a -0.05 m) -->
+  <xacro:property name="table_top_z" value="-0.05" />
+  <!-- Quota delle basi dei bracci nella terna b (= Z_OFFSET nello script): sopra il piano, su un colonnino -->
+  <xacro:property name="z_offset" value="0.05" />
+  <xacro:property name="mount_h" value="${z_offset - table_top_z}" />
+  <xacro:property name="table_t" value="0.10" />
+
+  <!-- ===== Parametri dinamici ===== -->
+  <xacro:property name="m1" value="1.2" />
+  <xacro:property name="m2" value="0.6" />
+  <xacro:property name="m3" value="1.8" />
+  <xacro:property name="m4" value="0.6" />
+  <xacro:property name="m5" value="1.2" />
+  <xacro:property name="m6" value="0.4" />
+  <xacro:property name="m7" value="0.5" />
+  <xacro:property name="r_cyl" value="0.04" />
+  <xacro:property name="r_hand" value="0.03" />
+  <xacro:property name="r_mod" value="0.04" />
+  <xacro:property name="f_v" value="0.05" />
+
+  <xacro:property name="q_lim" value="3.10" />
+  <xacro:property name="tau_max" value="50.0" />
+  <xacro:property name="v_max" value="6.0" />
+
+  <material name="dark_grey"><color rgba="0.2 0.2 0.2 1.0"/></material>
+  <material name="light_grey"><color rgba="0.55 0.55 0.6 1.0"/></material>
+  <material name="wood"><color rgba="0.6 0.4 0.2 1.0"/></material>
+  <material name="arm_white"><color rgba="0.92 0.93 0.96 1.0"/></material>
+  <material name="graphite"><color rgba="0.18 0.19 0.21 1.0"/></material>
+
+  <!-- Link cilindrico: segmento lungo z di lunghezza d, baricentro a d/2 -->
+  <xacro:macro name="cyl_link" params="name m d r body accent">
+    <link name="${name}">
+      <inertial>
+        <origin xyz="0 0 ${d/2}" rpy="0 0 0"/>
+        <mass value="${m}"/>
+        <inertia ixx="${m*(3*r*r+d*d)/12}" ixy="0" ixz="0"
+                 iyy="${m*(3*r*r+d*d)/12}" iyz="0" izz="${m*r*r/2}"/>
+      </inertial>
+      <visual>
+        <geometry><mesh filename="package://mixologist_description/meshes/${body}_body.stl"/></geometry>
+        <material name="arm_white"/>
+      </visual>
+      <visual>
+        <geometry><mesh filename="package://mixologist_description/meshes/${accent}_accent.stl"/></geometry>
+        <material name="graphite"/>
+      </visual>
+      <collision>
+        <origin xyz="0 0 ${d/2}" rpy="0 0 0"/>
+        <geometry><cylinder radius="${r}" length="${d}"/></geometry>
+      </collision>
+    </link>
+  </xacro:macro>
+
+  <!-- Modulo sferico (spalla, gomito, polso): baricentro nell'origine del giunto -->
+  <xacro:macro name="sph_link" params="name m r">
+    <link name="${name}">
+      <inertial>
+        <origin xyz="0 0 0" rpy="0 0 0"/>
+        <mass value="${m}"/>
+        <inertia ixx="${2*m*r*r/5}" ixy="0" ixz="0"
+                 iyy="${2*m*r*r/5}" iyz="0" izz="${2*m*r*r/5}"/>
+      </inertial>
+      <visual>
+        <geometry><mesh filename="package://mixologist_description/meshes/module_body.stl"/></geometry>
+        <material name="arm_white"/>
+      </visual>
+      <visual>
+        <geometry><mesh filename="package://mixologist_description/meshes/module_accent.stl"/></geometry>
+        <material name="graphite"/>
+      </visual>
+      <collision>
+        <origin xyz="0 0 0" rpy="0 0 0"/>
+        <geometry><sphere radius="${r}"/></geometry>
+      </collision>
+    </link>
+  </xacro:macro>
+
+  <!-- Ancoraggio al mondo -->
+  <link name="world"/>
+  <joint name="world_fixed" type="fixed">
+    <parent link="world"/>
+    <child link="base_link"/>
+    <origin xyz="0 0 ${base_height}" rpy="0 0 0"/>
+  </joint>
+
+  <!-- Bancone (terna b al centro in pianta; piano a table_top_z) -->
+  <link name="base_link">
+    <inertial>
+      <mass value="50.0"/>
+      <inertia ixx="5.0" ixy="0.0" ixz="0.0" iyy="5.0" iyz="0.0" izz="5.0"/>
+    </inertial>
+    <!-- Piano del bancone in legno -->
+    <visual>
+      <origin xyz="0 0 ${table_top_z - table_t/2}" rpy="0 0 0"/>
+      <geometry><box size="1.0 1.6 ${table_t}"/></geometry>
+      <material name="wood"/>
+    </visual>
+    <collision>
+      <origin xyz="0 0 ${table_top_z - table_t/2}" rpy="0 0 0"/>
+      <geometry><box size="1.0 1.6 ${table_t}"/></geometry>
+    </collision>
+    <!-- Struttura di supporto del bancone fino al suolo per evitare l'effetto "tavolo che vola" -->
+    <visual>
+      <origin xyz="0 0 ${(-base_height + table_top_z - table_t)/2}" rpy="0 0 0"/>
+      <geometry><box size="0.8 1.4 ${base_height + table_top_z - table_t}"/></geometry>
+      <material name="dark_grey"/>
+    </visual>
+    <collision>
+      <origin xyz="0 0 ${(-base_height + table_top_z - table_t)/2}" rpy="0 0 0"/>
+      <geometry><box size="0.8 1.4 ${base_height + table_top_z - table_t}"/></geometry>
+    </collision>
+  </link>
+
+  <!-- Giunto rotoidale generico -->
+  <xacro:macro name="rev_joint" params="name parent child ox oy oz rx ry rz damping">
+    <joint name="${name}" type="revolute">
+      <origin xyz="${ox} ${oy} ${oz}" rpy="${rx} ${ry} ${rz}"/>
+      <parent link="${parent}"/>
+      <child link="${child}"/>
+      <axis xyz="0 0 1"/>
+      <limit lower="${-q_lim}" upper="${q_lim}" effort="${tau_max}" velocity="${v_max}"/>
+      <dynamics damping="${damping}" friction="0.0"/>
+    </joint>
+  </xacro:macro>
+
+  <!-- ===== Braccio 7-DoF (DH standard con Mesh Visive Panda) ===== -->
+  <xacro:macro name="mixologist_arm" params="prefix parent ee_mass *origin">
+
+    <joint name="${prefix}_base_joint" type="fixed">
+      <xacro:insert_block name="origin" />
+      <parent link="${parent}"/>
+      <child link="${prefix}_link_0"/>
+    </joint>
+    
+    <!-- Basamento + flangia di montaggio al tavolo -->
+    <link name="${prefix}_link_0">
+      <inertial>
+        <origin xyz="0 0 0.01" rpy="0 0 0"/>
+        <mass value="0.01"/>
+        <inertia ixx="1e-5" ixy="0" ixz="0" iyy="1e-5" iyz="0" izz="1e-5"/>
+      </inertial>
+      <!-- Colonnino di montaggio: dal piano del bancone alla flangia -->
+      <visual>
+        <origin xyz="0 0 ${-mount_h/2}" rpy="0 0 0"/>
+        <geometry><cylinder radius="0.07" length="${mount_h}"/></geometry>
+        <material name="dark_grey"/>
+      </visual>
+      <collision>
+        <origin xyz="0 0 ${-mount_h/2}" rpy="0 0 0"/>
+        <geometry><cylinder radius="0.07" length="${mount_h}"/></geometry>
+      </collision>
+      <!-- Flangia circolare piatta -->
+      <visual>
+        <origin xyz="0 0 0.01" rpy="0 0 0"/>
+        <geometry><cylinder radius="0.06" length="0.02"/></geometry>
+        <material name="graphite"/>
+      </visual>
+      <collision>
+        <origin xyz="0 0 0.01" rpy="0 0 0"/>
+        <geometry><cylinder radius="0.06" length="0.02"/></geometry>
+      </collision>
+    </link>
+
+    <!-- q1 : link 1 = cilindro lungo z0, lunghezza d1 -->
+    <xacro:rev_joint name="${prefix}_joint_1" parent="${prefix}_link_0" child="${prefix}_link_1"
+                     ox="0" oy="0" oz="0"   rx="0" ry="0" rz="0" damping="${f_v}"/>
+    <xacro:cyl_link name="${prefix}_link_1" m="${m1}" d="${d1}" r="${r_cyl}" body="link1" accent="link1"/>
+
+    <!-- q2 : link 2 = modulo sferico di spalla -->
+    <xacro:rev_joint name="${prefix}_joint_2" parent="${prefix}_link_1" child="${prefix}_link_2"
+                     ox="0" oy="0" oz="${d1}"  rx="${-pi/2}" ry="0" rz="0" damping="${f_v}"/>
+    <xacro:sph_link name="${prefix}_link_2" m="${m2}" r="${r_mod}"/>
+
+    <!-- q3 : link 3 = braccio, cilindro di lunghezza d3 -->
+    <xacro:rev_joint name="${prefix}_joint_3" parent="${prefix}_link_2" child="${prefix}_link_3"
+                     ox="0" oy="0" oz="0"   rx="${pi/2}" ry="0" rz="0" damping="${f_v}"/>
+    <xacro:cyl_link name="${prefix}_link_3" m="${m3}" d="${d3}" r="${r_cyl}" body="upper_arm" accent="upper_arm"/>
+
+    <!-- q4 : link 4 = modulo sferico di gomito -->
+    <xacro:rev_joint name="${prefix}_joint_4" parent="${prefix}_link_3" child="${prefix}_link_4"
+                     ox="0" oy="0" oz="${d3}"  rx="${-pi/2}" ry="0" rz="0" damping="${f_v}"/>
+    <xacro:sph_link name="${prefix}_link_4" m="${m4}" r="${r_mod}"/>
+
+    <!-- q5 : link 5 = avambraccio, cilindro di lunghezza d5 -->
+    <xacro:rev_joint name="${prefix}_joint_5" parent="${prefix}_link_4" child="${prefix}_link_5"
+                     ox="0" oy="0" oz="0"   rx="${pi/2}" ry="0" rz="0" damping="${f_v}"/>
+    <xacro:cyl_link name="${prefix}_link_5" m="${m5}" d="${d5}" r="${r_cyl}" body="forearm" accent="forearm"/>
+
+    <!-- q6 : link 6 = modulo sferico di polso -->
+    <xacro:rev_joint name="${prefix}_joint_6" parent="${prefix}_link_5" child="${prefix}_link_6"
+                     ox="0" oy="0" oz="${d5}"  rx="${-pi/2}" ry="0" rz="0" damping="${f_v}"/>
+    <xacro:sph_link name="${prefix}_link_6" m="${m6}" r="${r_mod}"/>
+
+    <!-- q7 : link 7 = mano, cilindro di lunghezza d7 -->
+    <xacro:rev_joint name="${prefix}_joint_7" parent="${prefix}_link_6" child="${prefix}_link_7"
+                     ox="0" oy="0" oz="0"   rx="${pi/2}" ry="0" rz="0" damping="${f_v}"/>
+    <xacro:cyl_link name="${prefix}_link_7" m="${m7}" d="${d7}" r="${r_hand}" body="hand" accent="hand"/>
+
+    <!-- Terna utensile TCP; porta il carico concentrato (ee_mass) usato dal modello dinamico del CTC -->
+    <joint name="${prefix}_ee_joint" type="fixed">
+      <origin xyz="0 0 ${d7}" rpy="0 0 0"/>
+      <parent link="${prefix}_link_7"/>
+      <child link="${prefix}_ee_link"/>
+    </joint>
+    <link name="${prefix}_ee_link">
+      <inertial>
+        <mass value="${ee_mass if ee_mass > 0 else 0.001}"/>
+        <inertia ixx="1e-6" ixy="0" ixz="0" iyy="1e-6" iyz="0" izz="1e-6"/>
+      </inertial>
+    </link>
+  </xacro:macro>
+
+  <!-- Braccio sinistro -->
+  <xacro:mixologist_arm prefix="L" parent="base_link" ee_mass="${payload_l}">
+    <origin xyz="0 ${y_offset} ${z_offset}" rpy="0 0 0"/>
+  </xacro:mixologist_arm>
+
+  <!-- Braccio destro -->
+  <xacro:mixologist_arm prefix="R" parent="base_link" ee_mass="${payload_r}">
+    <origin xyz="0 -${y_offset} ${z_offset}" rpy="0 0 0"/>
+  </xacro:mixologist_arm>
+
+  <!-- ========================================== -->
+  <!-- CONFIGURAZIONE ROS2_CONTROL & GAZEBO       -->
+  <!-- ========================================== -->
+  <xacro:macro name="ros2_joint" params="name q0">
+    <joint name="${name}">
+      <command_interface name="effort"/>
+      <state_interface name="position">
+        <param name="initial_value">${q0}</param>
+      </state_interface>
+      <state_interface name="velocity"/>
+    </joint>
+  </xacro:macro>
+
+  <ros2_control name="GazeboSimSystem" type="system">
+    <hardware>
+      <plugin>gz_ros2_control/GazeboSimSystem</plugin>
+    </hardware>
+
+    <xacro:ros2_joint name="R_joint_1" q0="${pi/2}"/>
+    <xacro:ros2_joint name="R_joint_2" q0="${-pi/10}"/>
+    <xacro:ros2_joint name="R_joint_3" q0="0.0"/>
+    <xacro:ros2_joint name="R_joint_4" q0="${-pi/1.7}"/>
+    <xacro:ros2_joint name="R_joint_5" q0="0.0"/>
+    <xacro:ros2_joint name="R_joint_6" q0="${-pi/4}"/>
+    <xacro:ros2_joint name="R_joint_7" q0="0.0"/>
+
+    <xacro:ros2_joint name="L_joint_1" q0="${-pi/2}"/>
+    <xacro:ros2_joint name="L_joint_2" q0="${-pi/10}"/>
+    <xacro:ros2_joint name="L_joint_3" q0="0.0"/>
+    <xacro:ros2_joint name="L_joint_4" q0="${-pi/1.7}"/>
+    <xacro:ros2_joint name="L_joint_5" q0="0.0"/>
+    <xacro:ros2_joint name="L_joint_6" q0="${-pi/4}"/>
+    <xacro:ros2_joint name="L_joint_7" q0="0.0"/>
+  </ros2_control>
+
+  <gazebo>
+    <plugin filename="libgz_ros2_control-system.so" name="gz_ros2_control::GazeboSimROS2ControlPlugin">
+      <parameters>$(find mixologist_description)/config/mixologist_controllers.yaml</parameters>
+    </plugin>
+  </gazebo>
+  
+</robot>
+

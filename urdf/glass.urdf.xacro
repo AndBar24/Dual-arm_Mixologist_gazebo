@@ -1,0 +1,30 @@
+<?xml version="1.0"?>
+<!--
+  Bicchiere del Task 3: solo vetro, modello statico (solo visivo), spawnato come entita' 'glass'.
+  Origine = centro della base del vetro = P_G nella terna b (script: P_G = [0.40, -0.20, -0.05], sul bancone).
+  Raggio R_G = 0.04 m, altezza H_G = 0.10 m.
+  Va posizionato nel mondo a (x, y, z) = (0.40, -0.20, base_height + P_G.z) = (0.40, -0.20, 0.85).
+-->
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="glass">
+  <xacro:property name="r" value="0.04"/>
+  <xacro:property name="h" value="0.10"/>
+  <material name="glass_blue"><color rgba="0.6 0.8 0.95 0.35"/></material>
+
+  <link name="glass_link">
+    <inertial>
+      <origin xyz="0 0 ${h/2}" rpy="0 0 0"/>
+      <mass value="0.2"/>
+      <inertia ixx="1e-3" ixy="0" ixz="0" iyy="1e-3" iyz="0" izz="1e-3"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 ${h/2}" rpy="0 0 0"/>
+      <geometry><cylinder radius="${r}" length="${h}"/></geometry>
+      <material name="glass_blue"/>
+    </visual>
+  </link>
+
+  <gazebo reference="glass_link">
+    <gravity>false</gravity>
+  </gazebo>
+</robot>
+
