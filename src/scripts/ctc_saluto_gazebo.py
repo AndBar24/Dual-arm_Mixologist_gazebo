@@ -29,7 +29,7 @@ from std_msgs.msg import Float64MultiArray
 # ----------------------------------------------------------------------------
 D = np.array([0.10, 0.0, 0.35, 0.0, 0.35, 0.0, 0.15])      # d_i della DH
 ALPHA = np.array([-np.pi/2, np.pi/2, -np.pi/2, np.pi/2, -np.pi/2, np.pi/2, 0.0])
-Y_OFFSET, Z_OFFSET = 0.55, 0.05          # interasse dei bracci 2*Y_OFFSET = 1.10 m (xacro: y_offset)
+Y_OFFSET, Z_OFFSET = 0.55, 0.07          # interasse dei bracci 2*Y_OFFSET = 1.10 m (xacro: y_offset)
 
 MASS = np.array([1.2, 0.6, 1.8, 0.6, 1.2, 0.4, 0.5])
 RAD = np.array([0.04, 0.04, 0.04, 0.04, 0.04, 0.04, 0.03])

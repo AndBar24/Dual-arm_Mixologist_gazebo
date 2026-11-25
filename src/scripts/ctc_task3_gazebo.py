@@ -8,8 +8,8 @@ Task 2 con il solo braccio destro; il braccio sinistro resta a riposo.
 Sequenza:
   0) (solo se serve) rientro dalla posa misurata alla posa di riposo q^(0)            [quintico, 3 s]
   1) attesa a riposo                                                                  [1 s]
-  2) PRESA in p_S - r_s e_y (CLIK+DLS+nullo, poi quintico di giunto da q^(0))          [3 s]
-  3) chiusura della presa (attesa)                                                    [0.5 s]
+  2) PRESA in p_S - r_s e_y con pre-presa sopraelevata (CLIK+DLS+nullo, quintici)    [3 s]
+  3) chiusura della presa (attesa + aggancio rigido shaker-pinza)                    [0.5 s]
   4) SOLLEVAMENTO dello shaker, quintico verticale 0 -> 0.55 m                        [1 s]
   5) AVVICINAMENTO della bocca al punto di versamento sopra il bicchiere (segmento)   [2 s]
   6) INCLINAZIONE attorno alla bocca, theta: 0 -> 100 gradi (quintico)                [3 s]
@@ -28,8 +28,9 @@ un link non puo' variare a runtime: con PAYLOAD_UPDATE = False (default) il mode
 massa costante del robot simulato; con PAYLOAD_UPDATE = True il modello segue lo svuotamento m_p(t)
 (eq. massa_variabile) e il robot simulato resta a massa costante (prova di errore di modello).
 
-Lo shaker e' un oggetto cinematico (solo visivo), ancorato alla mano destra misurata tramite
-/world/empty/set_pose a ~50 Hz. Il bicchiere e' un modello statico (glass.urdf.xacro).
+Lo shaker e' un oggetto cinematico (solo visivo), ancorato rigidamente alla mano destra misurata dalla
+chiusura presa fino al rilascio tramite /world/empty/set_pose. Il bicchiere e' un modello statico
+(glass.urdf.xacro).
 """
 import csv
 import os
@@ -50,7 +51,7 @@ from std_msgs.msg import Float64MultiArray
 # ----------------------------------------------------------------------------
 D = np.array([0.10, 0.0, 0.35, 0.0, 0.35, 0.0, 0.15])
 ALPHA = np.array([-np.pi/2, np.pi/2, -np.pi/2, np.pi/2, -np.pi/2, np.pi/2, 0.0])
-Y_OFFSET, Z_OFFSET = 0.55, 0.05
+Y_OFFSET, Z_OFFSET = 0.55, 0.07
 Z_B = 0.90               # quota della terna b nel mondo Gazebo (xacro: base_height)
 
 MASS = np.array([1.2, 0.6, 1.8, 0.6, 1.2, 0.4, 0.5])
@@ -60,57 +61,61 @@ F_V = 0.05
 G0 = np.array([0.0, 0.0, -9.81])
 TAU_MAX = 50.0
 
-M_SHAKER = 0.5                    # shaker pieno [kg] (xacro: payload_r)
-M_LIQ = 0.25                      # liquido contenuto [kg]
+M_SHAKER = 0.6                    # shaker pieno [kg] (xacro: payload_r)
+M_LIQ = 0.3                     # liquido contenuto [kg]
 M_SH_EMPTY = M_SHAKER - M_LIQ     # shaker vuoto [kg]
 PAYLOAD_UPDATE = False            # vedi docstring
 M_PAYLOAD_L = 0.0                 # braccio sinistro: nessun carico (xacro: payload_l)
 
+Q_POST_R = np.array([np.pi/3.2, -np.pi/18, 0.0, -np.pi/3.6, 0.0, -np.pi/8, 0.0])
+TABLE_MARGIN = 0.025
 Q_REST_R = np.array([np.pi/2, -np.pi/10, 0, -np.pi/1.7, 0, -np.pi/4, 0])
 Q_REST_L = np.array([-np.pi/2, -np.pi/10, 0, -np.pi/1.7, 0, -np.pi/4, 0])
 T_0_R = np.eye(4); T_0_R[:3, 3] = [0, -Y_OFFSET, Z_OFFSET]
 T_0_L = np.eye(4); T_0_L[:3, 3] = [0, +Y_OFFSET, Z_OFFSET]
-
 # ----------------------------------------------------------------------------
-# Task 3 (identici a task3.py)
+# Task 3
 # ----------------------------------------------------------------------------
 R_S = 0.04                                   # raggio dello shaker
 P_S = np.array([0.30, 0.0, 0.0])             # shaker appoggiato sul bancone (centro di presa)
+PREGRASP_DZ = 0.10                           # avvicinamento sopraelevato prima della discesa sul punto di presa [m]
 Z_LIFT = 0.55
-P_LIFT = P_S + np.array([0.0, 0.0, Z_LIFT])  # shaker a fine shaking (Task 2)
+P_LIFT = P_S + np.array([0.0, 0.0, Z_LIFT])  # shaker a fine sollevamento
 D_M = 0.10                                   # distanza bocca - origine di {S} lungo z_S
 D_M_S = np.array([0.0, 0.0, D_M])
-P_G = np.array([0.40, -0.20, -0.05])         # base del bicchiere: appoggiato direttamente sul bancone (z = Z_TABLE)
+P_G = np.array([0.40, -0.20, -0.05])         # base del bicchiere: appoggiato sul bancone (z = Z_TABLE)
 H_G, R_G = 0.10, 0.04
-# Quota della bocca durante il versamento (terna b), fissata in assoluto: il bicchiere e' sul bancone (bordo a z = 0.05),
-# ma scendere troppo porta il polso sotto il piano durante il raddrizzamento. 0.215 e' circa il minimo con distanza dal
-# bancone >= 1.0 cm (il valore gia' imposto dalla presa); a 0.19 il braccio entrerebbe nel piano (-1.4 cm).
-Z_POUR = 0.215            # bocca 0.165 m sopra il bordo del bicchiere
+# Quota della bocca durante il versamento (terna b): 0.25 m offre maggiore margine dal bancone durante
+# inclinazione e raddrizzamento riducendo il rischio che gomito/avambraccio scendano troppo.
+Z_POUR = 0.280
 P_POUR = np.array([P_G[0], P_G[1], Z_POUR])
-P_M0 = P_LIFT + D_M_S                        # bocca a inizio task (R_S = I)
+
+Q_POST_R = np.array([np.pi/3.2, -np.pi/18, 0.0, -np.pi/3.6, 0.0, -np.pi/8, 0.0])
+
+P_M0 = P_LIFT + D_M_S                        # bocca a inizio versamento (R_S = I)
 R_AXIS = np.array([1.0, 0.0, 0.0])           # asse di inclinazione
 THETA_MAX = np.radians(100.0)
 T_A, T_T, T_HOLD_POUR, T_R = 2.0, 3.0, 1.5, 3.0   # avvicinamento, inclinazione, versamento, raddrizzamento
 T_POUR_END = T_A + T_T + T_HOLD_POUR + T_R        # 9.5 s
 T_BACK = 2.0                                 # riposizionamento dello shaker sul bancone
-T_LIFT = 1.0                                 # sollevamento 0 -> Z_LIFT (come Task 2)
+T_LIFT = 1.0                                 # sollevamento 0 -> Z_LIFT
 
-# Guadagni del CLIK (stessi del Task 2) e parametri di inversione
+# Guadagni del CLIK e parametri di inversione
 K_GAIN = np.diag([25, 25, 25, 8, 8, 8])
 K_P, K_O = K_GAIN[:3, :3], K_GAIN[3:, 3:]
-K_DLS, K_N = 0.03, 0.5
+K_DLS, K_N = 0.03, 0.65
 DT_CLIK, N_MAX = 0.05, 1000
 TOL_P = TOL_O = 5e-3
 DT_TRACK = 0.005
 KN_RAMP = 0.5            # attivazione/disattivazione graduale dello spazio nullo [s]
 
 # Bancone: il braccio non deve mai intersecare il piano (z = Z_TABLE nella terna b; xacro: table_top_z).
-# Come nel Task 2 la garanzia e' geometrica (pose di presa/riposo e termine di spazio nullo del CLIK); qui in piu'
-# la distanza minima dal piano lungo tutto il riferimento viene calcolata e verificata all'avvio.
 Z_TABLE = -0.05
-CLEAR_WARN = 0.005       # sotto questa distanza (superficie dei link - piano) si segnala un avviso [m]
+TABLE_MARGIN = 0.025     # margine minimo desiderato sopra il piano del bancone [m]
+CLEAR_WARN = 0.015       # sotto questa distanza si segnala un avviso [m]
 
-# Orientamento di presa (come nel Task 2 in Gazebo): asse s orizzontale lungo x
+
+# Orientamento di presa: asse s orizzontale lungo x
 S_DES_R = np.array([1.0, 0.0, 0.0])
 A_DES_R = np.array([0.0, 1.0, 0.0])
 CONTROLLERS = ['right_arm_effort_controller', 'left_arm_effort_controller']
@@ -120,7 +125,7 @@ KP, KD = 400.0, 40.0
 
 T_INIT, T_HOLD, T_REACH, T_GRASP, T_RELEASE, T_HOME, T_END = 3.0, 1.0, 3.0, 0.5, 0.5, 3.0, 1.5
 DT_CTRL = 0.005
-SHAKER_PERIOD = 0.02
+SHAKER_PERIOD = 0.01
 WORLD = 'empty'
 SHAKER_RESET_TIMEOUT = 10.0
 LOG_PATH = os.path.expanduser('~/task3_gazebo_log.csv')
@@ -181,14 +186,43 @@ def Rx(th):
     return np.array([[1, 0, 0], [0, c, -s], [0, s, c]])
 
 
+def _segment_clearance_samples(fr):
+    """Restituisce (clearance, punto_campione, n_giunti) considerando estremi e punto medio di ogni link."""
+    best = (float('inf'), None, 0)
+    alphas = (0.0, 0.5, 1.0)
+    for i in range(7):
+        p0 = fr[i][:3, 3]
+        p1 = fr[i + 1][:3, 3]
+        for a in alphas:
+            pt = (1.0 - a)*p0 + a*p1
+            cl = (pt[2] - RAD[i]) - Z_TABLE
+            if cl < best[0]:
+                # per a == 0 il punto appartiene al frame i (n_giunti = i), altrimenti al frame i+1 (i+1)
+                n_j = i if a == 0.0 else (i + 1)
+                best = (cl, pt, n_j)
+    return best
+
+
 def table_clearance(q, T_base):
-    """Minima distanza (superficie dei link - piano del bancone), sui segmenti dei link con il loro raggio."""
+    """Minima distanza (superficie dei link - piano del bancone), includendo punti intermedi dei link."""
     fr = compute_kinematics(q, T_base)
-    return min(min(fr[i][2, 3], fr[i + 1][2, 3]) - RAD[i] for i in range(7)) - Z_TABLE
+    return _segment_clearance_samples(fr)[0]
+
+
+def lowest_link_jacobian_z(q, T_base):
+    """Restituisce (clearance, J_z_low) per il punto del segmento piu' vicino al piano."""
+    fr = compute_kinematics(q, T_base)
+    best_cl, best_p, best_n = _segment_clearance_samples(fr)
+    J_z = np.zeros(7)
+    for j in range(best_n):
+        z_j = fr[j][:3, 2]
+        p_j = fr[j][:3, 3]
+        J_z[j] = np.cross(z_j, best_p - p_j)[2]
+    return best_cl, J_z
 
 
 def clik_step(q, q0_ref, T_base, p_des, R_des, v_ff, dt, kn):
-    """Passo CLIK con DLS, nullo e feedforward lineare (omega_d = 0): usato per la presa."""
+    """Passo CLIK con DLS, nullo e feedforward lineare (omega_d = 0)."""
     frames = compute_kinematics(q, T_base)
     T_e = frames[-1]
     e_p = p_des - T_e[:3, 3]
@@ -260,8 +294,7 @@ def pour_reference(t):
 
 
 def payload_mass(t_pour):
-    """Massa trasportata (eq. massa_variabile); t_pour dall'inizio dell'avvicinamento. Il versamento inizia
-    dopo avvicinamento e inclinazione (t3 = T_A + T_T)."""
+    """Massa trasportata (eq. massa_variabile); t_pour dall'inizio dell'avvicinamento."""
     t3 = T_A + T_T
     s, _, _ = quintic((t_pour - t3)/T_HOLD_POUR)
     return M_SH_EMPTY + M_LIQ*(1.0 - s)
@@ -276,19 +309,25 @@ class Reference:
         self.T0 = T_INIT if far else 0.0
         self.q_init_L = q_meas['L'].copy()
 
-        # --- presa sul bancone (come Task 2) -> trasformazione di presa costante T_hR^S ---
+        # --- presa sul bancone + pre-presa sopraelevata per evitare urti col piano ---
         p_grasp = P_S + np.array([0, -R_S, 0])
+        p_pregrasp = p_grasp + np.array([0, 0, PREGRASP_DZ])
         R_des = np.column_stack((np.cross(S_DES_R, A_DES_R), S_DES_R, A_DES_R))
-        q_c, it, ep, eo = self._solve(Q_REST_R, p_grasp, R_des)
+
+        q_pre, it_pre, ep_pre, eo_pre = self._solve(Q_REST_R, p_pregrasp, R_des)
+        q_c, it, ep, eo = self._solve(q_pre, p_grasp, R_des)
+
         T_S0 = np.eye(4); T_S0[:3, 3] = P_S
         T_e = compute_kinematics(q_c, T_0_R)[-1]
         self.T_h = np.linalg.inv(T_S0) @ T_e
         self.R_h, self.p_h = self.T_h[:3, :3], self.T_h[:3, 3]
         if logger:
+            logger(f"pre-presa: {it_pre} iterazioni, |e_p|={ep_pre:.2e} m, |e_o|={eo_pre:.2e}")
             logger(f"presa di riferimento: {it} iterazioni, |e_p|={ep:.2e} m, |e_o|={eo:.2e}; "
                    f"p_hR^S = {np.round(self.p_h, 4).tolist()}")
 
-        self.q_grasp = (q_c + np.pi) % (2*np.pi) - np.pi      # stessa posa, dentro i limiti di giunto
+        self.q_pregrasp = (q_pre + np.pi) % (2*np.pi) - np.pi
+        self.q_grasp = (q_c + np.pi) % (2*np.pi) - np.pi
         if logger:
             logger(f"presa: q = {np.round(np.degrees(self.q_grasp), 2).tolist()} deg")
 
@@ -360,17 +399,43 @@ class Reference:
         for i in range(n + 1):
             t = i*DT_TRACK
             p_e, R_e, v_e, w_e, _, _ = self.hand_reference(t)
-            kn = K_N*quintic(t/KN_RAMP)[0]*quintic((T_tot - t)/KN_RAMP)[0]
-            q_new, q_dot = clik_step_rot(q, Q_REST_R, T_0_R, p_e, R_e, v_e, w_e, DT_TRACK, kn)
-            Q.append(q.copy()); QD.append(q_dot)
+
+            in_pour_tilt = (T_LIFT + T_A) <= t <= (T_LIFT + T_A + T_T + T_HOLD_POUR + T_R)
+            ramp = quintic(t/KN_RAMP)[0] * quintic((T_tot - t)/KN_RAMP)[0]
+            kn_base = (0.15 * K_N * ramp) if in_pour_tilt else (0.45 * K_N * ramp)
+
+            q_new, q_dot = clik_step_rot(q, Q_POST_R, T_0_R, p_e, R_e, v_e, w_e, DT_TRACK, kn_base)
+
+            if table_clearance(q_new, T_0_R) < TABLE_MARGIN:
+                for alpha in (0.6, 0.25, 0.0):
+                    q_try, qd_try = clik_step_rot(
+                        q, Q_POST_R, T_0_R, p_e, R_e, v_e, w_e, DT_TRACK, alpha * kn_base)
+                    q_new, q_dot = q_try, qd_try
+                    if table_clearance(q_new, T_0_R) >= TABLE_MARGIN:
+                        break
+
+            for _ in range(6):
+                cl_now, J_z = lowest_link_jacobian_z(q_new, T_0_R)
+                if cl_now >= TABLE_MARGIN:
+                    break
+                dz_needed = (TABLE_MARGIN - cl_now) * 0.6
+                denom = float(np.dot(J_z, J_z)) + 1e-4
+                q_new = q_new + (J_z / denom) * dz_needed
+                q_dot = (q_new - q) / DT_TRACK
+
+            Q.append(q.copy())
+            QD.append(q_dot)
             q = q_new
         self.Q, self.QD = np.array(Q), np.array(QD)
         QDD = np.gradient(self.QD, DT_TRACK, axis=0)
-        w = 5                                                  # media mobile su 25 ms
+        w = 5
         ker = np.ones(w)/w
         self.QDD = np.column_stack([np.convolve(np.pad(QDD[:, j], w//2, mode='edge'), ker, mode='valid')
                                     for j in range(7)])
         self.q_end = self.Q[-1].copy()
+
+
+
 
     def phase_id(self, t):
         for i, tt in enumerate((self.t_a, self.t_b, self.t_c, self.t_d, self.t_e, self.t_f, self.t_g,
@@ -392,9 +457,18 @@ class Reference:
         if ph == 1:
             return Q_REST_R.copy(), z, z
         if ph == 2:
-            s, ds, dds = quintic((t - self.t_b)/T_REACH)
-            dq = self.q_grasp - Q_REST_R
-            return Q_REST_R + s*dq, ds/T_REACH*dq, dds/T_REACH**2*dq
+            # 0.0 -> 0.7: da Q_REST_R a q_pregrasp (sopraelevata)
+            # 0.7 -> 1.0: discesa verticale controllata da q_pregrasp a q_grasp
+            u = float(np.clip((t - self.t_b)/T_REACH, 0.0, 1.0))
+            if u < 0.7:
+                s, ds, dds = quintic(u/0.7)
+                dq = self.q_pregrasp - Q_REST_R
+                scale = 1.0 / (0.7 * T_REACH)
+                return Q_REST_R + s*dq, ds*scale*dq, dds*(scale**2)*dq
+            s, ds, dds = quintic((u - 0.7)/0.3)
+            dq = self.q_grasp - self.q_pregrasp
+            scale = 1.0 / (0.3 * T_REACH)
+            return self.q_pregrasp + s*dq, ds*scale*dq, dds*(scale**2)*dq
         if ph == 3:
             return self.q_grasp.copy(), z, z
         if 4 <= ph <= 9:
@@ -412,7 +486,6 @@ class Reference:
         return Q_REST_R.copy(), z, z
 
     def __call__(self, t):
-        # il braccio sinistro non partecipa al task: ferma in riposo (dopo l'eventuale rientro iniziale)
         z = np.zeros(7)
         if self.phase_id(t) == 0:
             s, ds, dds = quintic(t/self.T0)
@@ -465,7 +538,7 @@ class ArmDynamics:
             I_w = self.Izz[i]*zz + self.Ixx[i]*(I3 - zz)
             B += MASS[i]*Jp.transpose(0, 2, 1) @ Jp + Jo.transpose(0, 2, 1) @ I_w @ Jo
             g += -MASS[i]*np.einsum('k,mkj->mj', G0, Jp)
-        if self.m_pl > 0:                                        # massa concentrata al TCP (eq. payload)
+        if self.m_pl > 0:
             Jp = np.cross(Z[:, :7], P[:, 7][:, None, :] - P[:, :7]).transpose(0, 2, 1)
             B += self.m_pl*Jp.transpose(0, 2, 1) @ Jp
             g += -self.m_pl*np.einsum('k,mkj->mj', G0, Jp)
@@ -499,8 +572,9 @@ class CTCTask3Node(Node):
         self.pending = None
         self.last_shaker = None
         self.shaker_ok, self.reset_future, self.reset_sent, self.reset_t0 = False, None, 0.0, None
+        self.T_hand_to_shaker = None
+        self.T_S_last = np.eye(4); self.T_S_last[:3, 3] = P_S
 
-        # nel robot simulato il carico di R e' costante (xacro: payload_r = M_SHAKER)
         self.dyn = {'R': ArmDynamics(T_0_R, M_SHAKER), 'L': ArmDynamics(T_0_L, M_PAYLOAD_L)}
         self.names = {k: [f"{k}_joint_{i}" for i in range(1, 8)] for k in ('L', 'R')}
         self.ref = None
@@ -563,7 +637,7 @@ class CTCTask3Node(Node):
             m.data = self.ctc(k, q[k], qd[k], *des[k]).tolist()
             self.pub[k].publish(m)
 
-    # -- shaker: reset all'inizio e aggiornamento --------------------------
+    # -- shaker: reset all'inizio e aggancio rigido alla pinza ------------
     def _set_shaker(self, pos, R):
         req = SetEntityPose.Request()
         req.entity.name = 'shaker'
@@ -604,12 +678,25 @@ class CTCTask3Node(Node):
         self.reset_future, self.reset_sent = self._set_shaker(P_S, np.eye(3)), now
 
     def shaker_pose(self, t, q_r):
-        """Posa effettiva di {S}: ancorata alla mano destra misurata durante la presa."""
+        """Posa effettiva di {S}: ancorata alla mano destra una volta stabilizzata la presa."""
+        T_e = compute_kinematics(q_r, T_0_R)[-1]
         if self.ref.shaker_attached(t):
-            T_e = compute_kinematics(q_r, T_0_R)[-1]
-            T_S = T_e @ np.linalg.inv(self.ref.T_h)
-            return T_S[:3, 3], T_S[:3, :3]
+            # Attende un breve assestamento dopo l'inizio della chiusura presa (t_c)
+            # per evitare di "fotografare" un offset inclinato durante l'arrivo
+            if self.T_hand_to_shaker is None and t >= self.ref.t_c + min(0.35, 0.7 * T_GRASP):
+                self.T_hand_to_shaker = np.linalg.inv(self.ref.T_h)
+            if self.T_hand_to_shaker is not None:
+                T_S = T_e @ self.T_hand_to_shaker
+                self.T_S_last = T_S.copy()
+                return T_S[:3, 3], T_S[:3, :3]
+        if t >= self.ref.t_j:
+            p_rel = self.T_S_last[:3, 3].copy()
+            p_rel[2] = max(p_rel[2], Z_TABLE + R_S)
+            self.T_S_last[:3, 3] = p_rel
+            return self.T_S_last[:3, 3], self.T_S_last[:3, :3]
+        self.T_S_last = np.eye(4); self.T_S_last[:3, 3] = P_S
         return P_S.copy(), np.eye(3)
+
 
     def update_shaker(self, now, t, q_r):
         if self.last_shaker is not None and now - self.last_shaker < SHAKER_PERIOD:
@@ -667,7 +754,8 @@ class CTCTask3Node(Node):
         # --- misure: mano, bocca dello shaker (effettiva), scostamento laterale dal bicchiere ---
         T_e = compute_kinematics(q['R'], T_0_R)[-1]
         p_e = T_e[:3, 3]
-        T_S_eff = T_e @ np.linalg.inv(self.ref.T_h)
+        T_offset = self.T_hand_to_shaker if self.T_hand_to_shaker is not None else np.linalg.inv(self.ref.T_h)
+        T_S_eff = T_e @ T_offset
         p_M = T_S_eff[:3, 3] + T_S_eff[:3, :3] @ D_M_S
         delta_M = np.linalg.norm(p_M[:2] - P_G[:2])
         theta = 0.0
@@ -677,7 +765,7 @@ class CTCTask3Node(Node):
         if self.ref.t_e <= t:
             theta = np.degrees(pour_reference(min(t - self.ref.t_e, T_POUR_END))[2])
 
-        if self.ref.t_f <= t < self.ref.t_i:                      # dall'inizio dell'inclinazione alla fine del raddrizzamento
+        if self.ref.t_f <= t < self.ref.t_i:
             m_ = self.metrics
             m_['ep'] = max(m_['ep'], np.linalg.norm(p_e - p_e_d))
             m_['dM'] = max(m_['dM'], delta_M)
@@ -721,3 +809,4 @@ def main(args=None):
 
 if __name__ == '__main__':
     main()
+

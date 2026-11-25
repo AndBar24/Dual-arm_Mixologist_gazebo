@@ -9,7 +9,7 @@ import xacro
 
 # Task 3: devono coincidere con ctc_task3_gazebo.py (Z_B, M_SHAKER, M_PAYLOAD_L, P_S, P_G) e con il nome del mondo
 BASE_HEIGHT = 0.90               # Z_B: quota della terna b nel mondo Gazebo
-M_SHAKER = 0.5                   # massa dello shaker [kg]
+M_SHAKER = 0.6                   # massa dello shaker [kg]
 M_PAYLOAD_R = M_SHAKER           # carico al TCP del braccio destro (lo tiene da solo)
 M_PAYLOAD_L = 0.0                # braccio sinistro a riposo, nessun carico
 P_S = (0.30, 0.0, 0.0)           # posizione iniziale dello shaker nella terna b (sul bancone)

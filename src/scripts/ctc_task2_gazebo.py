@@ -43,7 +43,7 @@ from std_msgs.msg import Float64MultiArray
 # ----------------------------------------------------------------------------
 D = np.array([0.10, 0.0, 0.35, 0.0, 0.35, 0.0, 0.15])
 ALPHA = np.array([-np.pi/2, np.pi/2, -np.pi/2, np.pi/2, -np.pi/2, np.pi/2, 0.0])
-Y_OFFSET, Z_OFFSET = 0.55, 0.05          # interasse dei bracci 2*Y_OFFSET = 1.10 m (xacro: y_offset)
+Y_OFFSET, Z_OFFSET = 0.55, 0.07         # interasse dei bracci 2*Y_OFFSET = 1.10 m (xacro: y_offset)
 Z_B = 0.90               # quota della terna b nel mondo Gazebo (xacro: base_height)
 
 MASS = np.array([1.2, 0.6, 1.8, 0.6, 1.2, 0.4, 0.5])
@@ -53,7 +53,7 @@ F_V = 0.05
 G0 = np.array([0.0, 0.0, -9.81])
 TAU_MAX = 50.0
 
-M_SHAKER = 0.5                  # shaker pieno [kg]
+M_SHAKER = 0.6                # shaker pieno [kg]
 M_PAYLOAD = M_SHAKER/2.0        # carico per braccio (xacro: payload), presa simmetrica
 
 Q_REST_R = np.array([np.pi/2, -np.pi/10, 0, -np.pi/1.7, 0, -np.pi/4, 0])
@@ -73,7 +73,9 @@ TOL_P = TOL_O = 5e-3
 
 Z_LIFT, T_LIFT = 0.55, 1.0
 A_S, F_S, T_SHAKE = 0.05, 2.0, 4.0
-U_SHAKE = np.array([np.cos(np.pi/4), 0.0, np.sin(np.pi/4)])
+SHAKE_ANGLE = np.radians(70.0)
+U_SHAKE = np.array([np.cos(SHAKE_ANGLE), 0.0, np.sin(SHAKE_ANGLE)])
+
 P_LIFT = P_S + np.array([0.0, 0.0, Z_LIFT])
 DT_TRACK = 0.005
 
@@ -81,6 +83,15 @@ DT_TRACK = 0.005
 # picchi di accelerazione e coppia. Con SHAKE_RAMP = 0 e KN_RAMP = 0 si ritrova il comportamento di task2.py.
 SHAKE_RAMP = 0.25        # inviluppo quintico di ampiezza all'inizio e alla fine dello shaking [s]
 KN_RAMP = 0.5            # il termine di spazio nullo e' attivato/disattivato in modo graduale [s]
+
+# Separazione reciproca tra i link dei due bracci nello spazio nullo
+PAIR_CLEAR_MIN = 0.09    # distanza minima desiderata tra i link dei due bracci [m]
+PAIR_REP_GAIN = 0.8      # guadagno di allontanamento nello spazio nullo
+
+# Bancone: il braccio non deve mai intersecare il piano (z = Z_TABLE nella terna b; xacro: table_top_z)
+Z_TABLE = -0.05
+TABLE_MARGIN = 0.015     # margine minimo desiderato sopra il piano del bancone [m]
+CLEAR_WARN = 0.005       # sotto questa distanza (superficie dei link - piano) si segnala un avviso [m]
 
 # Orientamento di presa: l'asse di scorrimento delle dita s e' ORIZZONTALE (lungo x), cosi' le dita si chiudono
 # di lato sul cilindro e n = s x a e' verticale. Con s verticale la configurazione di presa del braccio
@@ -138,7 +149,102 @@ def orientation_error(R_e, R_d):
                 + np.cross(R_e[:, 2], R_d[:, 2]))
 
 
-def clik_step(q, q0_ref, T_base, p_des, R_des, v_ff, dt, kn):
+def _segment_clearance_samples(fr):
+    """Restituisce (clearance, punto_campione, n_giunti) considerando estremi e punto medio di ogni link."""
+    best = (float('inf'), None, 0)
+    alphas = (0.0, 0.5, 1.0)
+    for i in range(7):
+        p0 = fr[i][:3, 3]
+        p1 = fr[i + 1][:3, 3]
+        for a in alphas:
+            pt = (1.0 - a)*p0 + a*p1
+            cl = (pt[2] - RAD[i]) - Z_TABLE
+            if cl < best[0]:
+                n_j = i if a == 0.0 else (i + 1)
+                best = (cl, pt, n_j)
+    return best
+
+
+def table_clearance(q, T_base):
+    """Minima distanza (superficie dei link - piano del bancone), includendo punti intermedi dei link."""
+    fr = compute_kinematics(q, T_base)
+    return _segment_clearance_samples(fr)[0]
+
+
+def _lowest_link_jacobian_z(q, T_base):
+    """Restituisce (clearance, J_z_low) per il punto del segmento piu' vicino al piano."""
+    fr = compute_kinematics(q, T_base)
+    best_cl, best_p, best_n = _segment_clearance_samples(fr)
+    J_z = np.zeros(7)
+    for j in range(best_n):
+        z_j = fr[j][:3, 2]
+        p_j = fr[j][:3, 3]
+        J_z[j] = np.cross(z_j, best_p - p_j)[2]
+    return best_cl, J_z
+
+
+def _lift_above_table(q, T_base, margin=TABLE_MARGIN, steps=5):
+    """Applica piccoli aggiustamenti di giunto lungo J_z per mantenere la clearance >= margin."""
+    q_adj = q.copy()
+    for _ in range(steps):
+        cl_now, J_z = _lowest_link_jacobian_z(q_adj, T_base)
+        if cl_now >= margin:
+            break
+        dz_needed = (margin - cl_now) * 0.55
+        denom = float(np.dot(J_z, J_z)) + 1e-4
+        q_adj = q_adj + (J_z / denom) * dz_needed
+    return q_adj
+
+
+def _arm_sample_points(frames):
+    pts = []
+    for i in range(7):
+        p0, p1 = frames[i][:3, 3], frames[i + 1][:3, 3]
+        for a in (0.0, 0.5, 1.0):
+            pts.append(((1.0 - a)*p0 + a*p1, i, a))
+    return pts
+
+
+def _closest_pair_repulsion(q_self, T_self, q_other, T_other):
+    """Restituisce un vettore di spinta (7,) per allontanare q_self da q_other se troppo vicini."""
+    if q_other is None:
+        return np.zeros(7)
+    fr_s = compute_kinematics(q_self, T_self)
+    fr_o = compute_kinematics(q_other, T_other)
+    pts_s = _arm_sample_points(fr_s)
+    pts_o = _arm_sample_points(fr_o)
+
+    best_d = float('inf')
+    best_ps = best_po = None
+    best_nj = 0
+    for ps, i_s, a_s in pts_s:
+        for po, _, _ in pts_o:
+            d = float(np.linalg.norm(ps - po)) - (RAD[i_s] + 0.03)
+            if d < best_d:
+                best_d = d
+                best_ps, best_po = ps, po
+                best_nj = i_s if a_s == 0.0 else (i_s + 1)
+
+    if best_d >= PAIR_CLEAR_MIN or best_ps is None:
+        return np.zeros(7)
+
+    diff = best_ps - best_po
+    norm = float(np.linalg.norm(diff))
+    if norm < 1e-6:
+        diff = np.array([0.0, 1.0 if T_self[1, 3] >= 0 else -1.0, 0.0])
+        norm = 1.0
+    direction = diff / norm
+    strength = PAIR_REP_GAIN * ((PAIR_CLEAR_MIN - best_d) / PAIR_CLEAR_MIN)
+
+    J_p = np.zeros((3, 7))
+    for j in range(best_nj):
+        z_j = fr_s[j][:3, 2]
+        p_j = fr_s[j][:3, 3]
+        J_p[:, j] = np.cross(z_j, best_ps - p_j)
+    return J_p.T @ (strength * direction)
+
+
+def clik_step(q, q0_ref, T_base, p_des, R_des, v_ff, dt, kn, q_null_extra=None):
     """Un passo di CLIK con DLS, proiezione nel nullo e feedforward di velocita'."""
     frames = compute_kinematics(q, T_base)
     T_e = frames[-1]
@@ -146,8 +252,11 @@ def clik_step(q, q0_ref, T_base, p_des, R_des, v_ff, dt, kn):
     e_o = orientation_error(T_e[:3, :3], R_des)
     J = compute_jacobian(frames)
     J_dls = J.T @ np.linalg.inv(J @ J.T + K_DLS**2*np.eye(6))
+    null_vec = kn*(q0_ref - q)
+    if q_null_extra is not None:
+        null_vec = null_vec + q_null_extra
     q_dot = J_dls @ (v_ff + K_GAIN @ np.concatenate((e_p, e_o))) \
-        + (np.eye(7) - J_dls @ J) @ (kn*(q0_ref - q))
+        + (np.eye(7) - J_dls @ J) @ null_vec
     return q + q_dot*dt, q_dot, np.linalg.norm(e_p), np.linalg.norm(e_o)
 
 
@@ -205,12 +314,23 @@ def lower_motion(t):
 
 
 def solve_grasp(q0, T_base, p_des, R_des):
-    """CLIK+DLS+nullo da riposo alla posa di presa (stesso ciclo di task2.py)."""
+    """CLIK+DLS+nullo da riposo alla posa di presa con protezione dal piano del bancone."""
     q = q0.copy()
     for it in range(N_MAX):
-        q, _, ep, eo = clik_step(q, q0, T_base, p_des, R_des, np.zeros(6), DT_CLIK, K_N)
-        if ep < TOL_P and eo < TOL_O:
+        q_next, _, ep, eo = clik_step(q, q0, T_base, p_des, R_des, np.zeros(6), DT_CLIK, K_N)
+        if table_clearance(q_next, T_base) < TABLE_MARGIN:
+            q_next, _, ep, eo = clik_step(q, q0, T_base, p_des, R_des, np.zeros(6), DT_CLIK, 0.0)
+            q_next = _lift_above_table(q_next, T_base, margin=TABLE_MARGIN, steps=5)
+            fr_n = compute_kinematics(q_next, T_base)[-1]
+            ep = float(np.linalg.norm(p_des - fr_n[:3, 3]))
+            eo = float(np.linalg.norm(orientation_error(fr_n[:3, :3], R_des)))
+        q = q_next
+        if ep < TOL_P and eo < TOL_O and table_clearance(q, T_base) >= TABLE_MARGIN:
             return q, it + 1, ep, eo
+    q = _lift_above_table(q, T_base, margin=TABLE_MARGIN, steps=5)
+    fr_f = compute_kinematics(q, T_base)[-1]
+    ep = float(np.linalg.norm(p_des - fr_f[:3, 3]))
+    eo = float(np.linalg.norm(orientation_error(fr_f[:3, :3], R_des)))
     return q, N_MAX, ep, eo
 
 
@@ -226,7 +346,7 @@ class Reference:
         far = max(np.linalg.norm(q_meas[k] - self.q_rest[k]) for k in self.ARMS) > 0.05
         self.T0 = T_INIT if far else 0.0
 
-        # --- presa (CLIK+DLS+nullo, poi quintico di giunto) ---
+        # --- presa (CLIK+DLS+nullo+bancone, poi quintico di giunto) ---
         a_des = {'L': np.array([0.0, -1.0, 0.0]), 'R': np.array([0.0, 1.0, 0.0])}
         p_grasp = {'L': P_S + np.array([0, R_S, 0]), 'R': P_S + np.array([0, -R_S, 0])}
         self.q_grasp, self.grasp_info = {}, {}
@@ -251,7 +371,7 @@ class Reference:
             self.T_h[k] = np.linalg.inv(T_S0) @ T_e
         self.d0 = np.linalg.norm(self.T_h['L'][:3, 3] - self.T_h['R'][:3, 3])
 
-        # --- riferimento di sollevamento + shaking (CLIK con feedforward, offline) ---
+        # --- riferimento di sollevamento + shaking + abbassamento (CLIK con feedforward, offline) ---
         self._build_tracking()
 
         # --- linea del tempo ---
@@ -266,11 +386,22 @@ class Reference:
         self.t_i = self.t_h + T_HOME
         self.t_stop = self.t_i + T_END
 
-    def _integrate(self, k, q0, T_tot, motion):
+        # --- verifica: distanza minima dal bancone lungo tutto il riferimento ---
+        if logger:
+            ts = np.arange(self.t_a, self.t_stop, 0.01)
+            for k in self.ARMS:
+                cl = [table_clearance(self(t)[k][0], self.T_base[k]) for t in ts]
+                idx = int(np.argmin(cl))
+                msg = (f"distanza minima braccio {k} - bancone: {cl[idx]*100:.2f} cm "
+                       f"a t = {ts[idx]:.2f} s (fase: {PHASES[self.phase_id(ts[idx])]})")
+                logger(msg if cl[idx] >= CLEAR_WARN else "ATTENZIONE: " + msg + " -> rischio di intersezione")
+
+    def _integrate(self, k, q0, T_tot, motion, other_q_seq=None):
         """CLIK con feedforward lungo motion(t) -> (p_S, v_S), offline a DT_TRACK; restituisce q, qd, qdd campionati."""
         n = int(round(T_tot/DT_TRACK))
         q = q0.copy()
         Q, QD = [], []
+        other_arm = 'R' if k == 'L' else 'L'
         for i in range(n + 1):
             t = i*DT_TRACK
             p_S, v_S = motion(t)
@@ -280,9 +411,23 @@ class Reference:
                 kn = K_N*quintic(t/KN_RAMP)[0]*quintic((T_tot - t)/KN_RAMP)[0]
             else:
                 kn = K_N
+            q_other = other_q_seq[min(i, len(other_q_seq) - 1)] if other_q_seq is not None else None
+            q_rep = _closest_pair_repulsion(q, self.T_base[k], q_other, self.T_base[other_arm])
             q_new, q_dot, _, _ = clik_step(q, self.q_rest[k], self.T_base[k], T_des[:3, 3],
                                            T_des[:3, :3], np.concatenate((v_S, np.zeros(3))),
-                                           DT_TRACK, kn)
+                                           DT_TRACK, kn, q_null_extra=q_rep)
+
+            if table_clearance(q_new, self.T_base[k]) < TABLE_MARGIN:
+                q_try, qd_try, _, _ = clik_step(
+                    q, self.q_rest[k], self.T_base[k], T_des[:3, 3],
+                    T_des[:3, :3], np.concatenate((v_S, np.zeros(3))),
+                    DT_TRACK, 0.0, q_null_extra=q_rep)
+                q_new, q_dot = q_try, qd_try
+
+            if table_clearance(q_new, self.T_base[k]) < TABLE_MARGIN:
+                q_new = _lift_above_table(q_new, self.T_base[k], margin=TABLE_MARGIN, steps=5)
+                q_dot = (q_new - q) / DT_TRACK
+
             Q.append(q.copy()); QD.append(q_dot)
             q = q_new
         Q, QD = np.array(Q), np.array(QD)
@@ -296,13 +441,16 @@ class Reference:
     def _build_tracking(self):
         self.q_trk, self.qd_trk, self.qdd_trk = {}, {}, {}
         self.q_low, self.qd_low, self.qdd_low = {}, {}, {}
-        for k in self.ARMS:
-            # sollevamento + shaking
-            Q, QD, QDD = self._integrate(k, self.q_grasp[k], T_LIFT + T_SHAKE, shaker_motion)
-            self.q_trk[k], self.qd_trk[k], self.qdd_trk[k] = Q, QD, QDD
-            # abbassamento: parte dall'ultimo campione dello shaking (velocita' nulla) e riporta lo shaker in P_S
-            Q, QD, QDD = self._integrate(k, self.q_trk[k][-1], T_LOWER, lower_motion)
-            self.q_low[k], self.qd_low[k], self.qdd_low[k] = Q, QD, QDD
+
+        Q_r, QD_r, QDD_r = self._integrate('R', self.q_grasp['R'], T_LIFT + T_SHAKE, shaker_motion)
+        Q_l, QD_l, QDD_l = self._integrate('L', self.q_grasp['L'], T_LIFT + T_SHAKE, shaker_motion, other_q_seq=Q_r)
+        self.q_trk['R'], self.qd_trk['R'], self.qdd_trk['R'] = Q_r, QD_r, QDD_r
+        self.q_trk['L'], self.qd_trk['L'], self.qdd_trk['L'] = Q_l, QD_l, QDD_l
+
+        Q_lr, QD_lr, QDD_lr = self._integrate('R', self.q_trk['R'][-1], T_LOWER, lower_motion)
+        Q_ll, QD_ll, QDD_ll = self._integrate('L', self.q_trk['L'][-1], T_LOWER, lower_motion, other_q_seq=Q_lr)
+        self.q_low['R'], self.qd_low['R'], self.qdd_low['R'] = Q_lr, QD_lr, QDD_lr
+        self.q_low['L'], self.qd_low['L'], self.qdd_low['L'] = Q_ll, QD_ll, QDD_ll
 
     def phase_id(self, t):
         if t < self.t_a: return 0
@@ -660,8 +808,10 @@ def main(args=None):
         rclpy.spin(node)
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == '__main__':
     main()
+

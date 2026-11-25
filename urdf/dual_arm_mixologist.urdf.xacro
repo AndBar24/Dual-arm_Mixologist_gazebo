@@ -7,7 +7,7 @@
   Aggiornato per il Task 3 (versamento con il braccio destro, ctc_task3_gazebo.py):
     - argomento base_height : quota della terna b (centro del bancone) nel mondo Gazebo (Z_B nello script)
     - argomenti payload_r / payload_l : massa concentrata al TCP del braccio destro / sinistro
-      (script: M_SHAKER = 0.5 kg a destra, M_PAYLOAD_L = 0 a sinistra; sostituiscono il vecchio 'payload' unico)
+      (script: M_SHAKER = 0.6 kg a destra, M_PAYLOAD_L = 0 a sinistra; sostituiscono il vecchio 'payload' unico)
     - basi dei bracci in (0, +-0.55, +0.05) nella terna b (script: Y_OFFSET, Z_OFFSET), montate sul bancone
       tramite un colonnino (il piano del bancone resta a z = -0.05, dove poggiano shaker e piedistallo del bicchiere)
   Lo shaker (shaker.urdf.xacro) e il bicchiere (glass.urdf.xacro) sono modelli separati, spawnati dal launch.
@@ -16,7 +16,7 @@
 
   <!-- ===== Argomenti ===== -->
   <xacro:arg name="base_height" default="0.90"/>   <!-- = Z_B nello script -->
-  <xacro:arg name="payload_r" default="0.0"/>      <!-- = M_SHAKER nello script (0.5): shaker tenuto dal braccio destro -->
+  <xacro:arg name="payload_r" default="0.0"/>      <!-- = M_SHAKER nello script (0.6): shaker tenuto dal braccio destro -->
   <xacro:arg name="payload_l" default="0.0"/>      <!-- = M_PAYLOAD_L nello script (0.0): braccio sinistro a riposo -->
   <xacro:property name="base_height" value="$(arg base_height)" />
   <xacro:property name="payload_r" value="$(arg payload_r)" />
@@ -31,7 +31,7 @@
   <!-- Piano del bancone nella terna b: coincide con la base dello shaker (origine mesh = centro di presa, base a -0.05 m) -->
   <xacro:property name="table_top_z" value="-0.05" />
   <!-- Quota delle basi dei bracci nella terna b (= Z_OFFSET nello script): sopra il piano, su un colonnino -->
-  <xacro:property name="z_offset" value="0.05" />
+  <xacro:property name="z_offset" value="0.07" />
   <xacro:property name="mount_h" value="${z_offset - table_top_z}" />
   <xacro:property name="table_t" value="0.10" />
 
